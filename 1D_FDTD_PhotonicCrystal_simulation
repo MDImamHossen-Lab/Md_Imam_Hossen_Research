@@ -1,0 +1,162 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# =============================================================================
+# 1D FDTD Simulation of Photonic Crystals (DBR & Defect Modes)
+# Author: MD. Imam Hossen
+# Paper: Numerical Analysis of Optical Bandgaps and Defect Modes...
+# =============================================================================
+
+def run_simulation():
+    # Simulation Constants & Stability
+    c0 = 299792458              # Speed of light (m/s)
+    dx = 10e-9                  # Spatial resolution: 10 nm
+    dt = 0.95 * dx / c0         # Time step (Courant Factor S = 0.95)
+    steps = 8000                # Time steps
+    grid_size = 1000            # Total spatial cells
+
+    # Source Parameters (Gaussian Pulse)
+    source_pos = 100            # Injection point
+    t0 = 40 * dt                # Pulse delay
+    spread = 12 * dt            # Pulse width
+
+    # Material Parameters (TiO2 / SiO2)
+    n_high = 2.50               # TiO2 (High Index)
+    n_low = 1.45                # SiO2 (Low Index)
+    lambda_target = 600e-9      # Bragg Wavelength: 600 nm
+
+    # Calculate Grid Thicknesses (Quarter-Wave Rule)
+    d_high = int(round((lambda_target / (4 * n_high)) / dx))
+    d_low_base = int(round((lambda_target / (4 * n_low)) / dx))
+
+    # ABC Coefficients (Mur's 1st Order)
+    abc_coeff = (c0 * dt - dx) / (c0 * dt + dx)
+
+    def fdtd_solver(use_defect=False):
+        print(f"Starting Simulation | Defect Mode: {use_defect}")
+
+        # Initialize Permittivity Grid
+        epsilon_r = np.ones(grid_size)
+
+        # Build Geometry (10 Bilayers)
+        num_pairs = 10
+        start_dbr = 300
+        current_pos = start_dbr
+        mid_point_index = num_pairs // 2
+
+        for i in range(num_pairs):
+            # High Index Layer
+            epsilon_r[current_pos : current_pos + d_high] = n_high**2
+            current_pos += d_high
+
+            # Low Index Layer
+            if use_defect and i == mid_point_index:
+                # Defect: Double Thickness (Half-Wave)
+                d_current = 2 * d_low_base
+            else:
+                # Normal Quarter-Wave
+                d_current = d_low_base
+
+            epsilon_r[current_pos : current_pos + d_current] = n_low**2
+            current_pos += d_current
+
+        # Initialize Fields
+        Ez = np.zeros(grid_size)
+        Hy = np.zeros(grid_size)
+
+        # Update Coefficients
+        mHy = c0 * dt / dx
+        mEz = c0 * dt / (epsilon_r * dx)
+
+        # Boundary Condition Storage
+        Ez_left_prev = 0
+        Ez_right_prev = 0
+
+        # Data Recorders
+        monitor_pos = grid_size - 50
+        src_history = np.zeros(steps)
+        trans_history = np.zeros(steps)
+        snapshot_field = np.zeros(grid_size)
+
+        # Time Stepping Loop
+        for t in range(steps):
+            Hy[:-1] += mHy * (Ez[1:] - Ez[:-1])
+            Ez[1:] += mEz[1:] * (Hy[1:] - Hy[:-1])
+
+            # Source Injection
+            pulse = np.exp(-0.5 * ((t * dt - t0) / spread) ** 2)
+            Ez[source_pos] += pulse
+
+            # Mur Absorbing Boundary Conditions
+            Ez[0] = Ez_left_prev + abc_coeff * (Ez[1] - Ez[0])
+            Ez_left_prev = Ez[1]
+            
+            Ez[-1] = Ez_right_prev + abc_coeff * (Ez[-2] - Ez[-1])
+            Ez_right_prev = Ez[-2]
+
+            src_history[t] = pulse
+            trans_history[t] = Ez[monitor_pos]
+
+            if t == 4000:
+                snapshot_field = Ez.copy()
+
+        # FFT Processing
+        freq = np.fft.rfftfreq(steps, d=dt)
+        wavelength = c0 / (freq + 1e-10)
+
+        src_fft = np.fft.rfft(src_history)
+        trans_fft = np.fft.rfft(trans_history)
+
+        T = (np.abs(trans_fft)**2) / (np.abs(src_fft)**2 + 1e-20)
+
+        return wavelength, T, snapshot_field, epsilon_r
+
+    # Run Comparisons
+    wl_a, T_a, _, _ = fdtd_solver(use_defect=False)
+    wl_b, T_b, field_b, eps_b = fdtd_solver(use_defect=True)
+
+    print("Generating Plots...")
+
+    # Plot 1: Transmission Spectra
+    fig, ax = plt.subplots(2, 1, figsize=(10, 8))
+
+    ax[0].plot(wl_a * 1e9, T_a, 'b-', linewidth=1.5)
+    ax[0].set_title("Figure 1: Transmission of Perfect DBR (Bandgap 550-680 nm)")
+    ax[0].set_ylabel("Transmittance")
+    ax[0].set_xlim(400, 900)
+    ax[0].set_ylim(0, 1.1)
+    ax[0].axvspan(550, 680, color='red', alpha=0.1, label='Photonic Bandgap')
+    ax[0].legend(loc='upper right')
+    ax[0].grid(True, alpha=0.3)
+
+    ax[1].plot(wl_b * 1e9, T_b, 'purple', linewidth=1.5)
+    ax[1].set_title("Figure 2: DBR with Defect (Passband at 600 nm)")
+    ax[1].set_xlabel("Wavelength (nm)")
+    ax[1].set_ylabel("Transmittance")
+    ax[1].set_xlim(400, 900)
+    ax[1].set_ylim(0, 1.1)
+    ax[1].axvline(600, color='green', linestyle='--', label='Defect Mode')
+    ax[1].axvspan(550, 680, color='red', alpha=0.1)
+    ax[1].legend(loc='upper right')
+    ax[1].grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.show()
+
+    # Plot 2: Field Localization
+    plt.figure(figsize=(10, 4))
+    plt.plot(field_b * 15, color='orange', label='E-Field (Trapped Mode)')
+    plt.plot(np.sqrt(eps_b), 'k-', alpha=0.6, label='Refractive Index Profile')
+
+    plt.title("Figure 3: E-Field Localization in Central Defect Layer")
+    plt.xlabel("Spatial Grid Cell")
+    plt.ylabel("Amplitude / Index")
+    plt.xlim(250, 750)
+    plt.legend()
+    plt.fill_between(range(grid_size), np.sqrt(eps_b), color='gray', alpha=0.2)
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.show()
+
+if __name__ == "__main__":
+    run_simulation()
